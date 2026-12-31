@@ -65,7 +65,7 @@
         return appendable;
     };
 
-    const append = ({ seriesIndex = 0, data }) => {
+    const append = ({ seriesIndex = 0, data }, how) => {
         if (!Array.isArray(data)) {
             throw new Error("appendData requires an array for data");
         }
@@ -82,7 +82,7 @@
         const only = (items, index, patch) => items.map((_, at) => (at === index ? patch : {}));
         if (Array.isArray(target.data)) {
             target.data = target.data.concat(data);
-            chart.setOption({ series: only(series, seriesIndex, { data: target.data }) });
+            chart.setOption({ series: only(series, seriesIndex, { data: target.data }) }, how);
             return;
         }
         const datasetIndex = target.datasetIndex ?? 0;
@@ -93,18 +93,20 @@
             );
         }
         dataset.source = dataset.source.concat(data);
-        chart.setOption({ dataset: only(datasets, datasetIndex, { source: dataset.source }) });
+        chart.setOption({ dataset: only(datasets, datasetIndex, { source: dataset.source }) }, how);
     };
 
-    const update = (change) => {
+    // Replayed updates only merge; ECharts draws them together on its next frame.
+    const update = (change, replayed) => {
+        const how = { lazyUpdate: replayed === true };
         if (chart === null) {
             throw new Error("received update before chart was created");
         }
         if (change !== null && typeof change === "object" && change.appendData !== undefined) {
-            append(change.appendData);
+            append(change.appendData, how);
         } else {
             appendable = null;
-            chart.setOption(change);
+            chart.setOption(change, how);
         }
     };
 
@@ -113,7 +115,7 @@
     tgk.onmessage = (message) => {
         if (isObject(message) && "update" in message) {
             try {
-                update(message.update);
+                update(message.update, message.replayed);
             } catch (error) {
                 tgk.postMessage({ failed: String(error) });
             }
