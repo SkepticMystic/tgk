@@ -368,6 +368,9 @@ impl Server {
                 consider(frames.next_at);
             }
             consider(view.output.poster_due());
+            if !view.is_picture() {
+                consider(view.output.publish_at(view.renderer_activity().1));
+            }
             if let Some(&(.., at)) = view.snapshots.first() {
                 consider(Some(at + SNAPSHOT_WAIT));
             }
@@ -1225,8 +1228,17 @@ impl Server {
             {
                 show_picture_frame(view, &layout, now);
             }
+            // The host also paints as soon as there is input, on top of its frame rate.
+            let fps = view.renderer_activity().1;
+            let due = view.output.publish_at(fps);
+            if !view.is_picture() && due.is_some_and(|due| due > now) {
+                continue;
+            }
             match view.output.publish(&mut self.names, p3, self.frames) {
-                Some(Ok(fields)) => self.send_view("frame", &id, fields),
+                Some(Ok(fields)) => {
+                    view.output.pace(due, now, fps);
+                    self.send_view("frame", &id, fields);
+                }
                 Some(Err(why)) => self.error(Some(&id), &why),
                 None => {}
             }
