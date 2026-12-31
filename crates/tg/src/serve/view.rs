@@ -39,12 +39,17 @@ pub(crate) struct View {
     pub(crate) history: History,
     pub(crate) feed: Option<Feed>,
     pub(crate) unsettled: Option<Unsettled>,
+    /// IDs of the latest update sent to the chart page, and of the latest one it shows.
+    pub(crate) sent_update: u64,
+    pub(crate) shown_update: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unsettled {
     Opening,
     Change(Instant),
+    /// Waits for the chart page to say that it shows the update with this ID.
+    Update(u64),
 }
 
 #[derive(Debug)]
@@ -144,6 +149,8 @@ impl View {
             history: History::default(),
             feed: None,
             unsettled: Some(Unsettled::Opening),
+            sent_update: 0,
+            shown_update: 0,
         }
     }
 
@@ -153,6 +160,7 @@ impl View {
         }
         match from {
             Unsettled::Opening => true,
+            Unsettled::Update(id) => self.shown_update >= id,
             Unsettled::Change(at) => {
                 self.page.loading != Some(true) && self.output.quiet_after(at) <= now
             }

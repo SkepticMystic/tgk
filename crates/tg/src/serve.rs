@@ -423,7 +423,7 @@ impl Server {
                         .as_ref()
                         .is_some_and(|followed| followed.id == feed)
                 {
-                    view.update(update);
+                    view.update(update, None);
                 }
             }
             Message::Appearance(appearance, terminal) => {
@@ -528,8 +528,7 @@ impl Server {
             ViewOp::Zoom(level) => self.zoom(id, level),
             ViewOp::Update(update) => {
                 let view = self.view(id);
-                view.unsettled = Some(Unsettled::Change(now));
-                view.update(update);
+                view.update(update, Some(now));
             }
             ViewOp::Dialog(answer) => {
                 let answer = answer.map_or(DialogAnswer::Cancel, DialogAnswer::Accept);
@@ -922,6 +921,8 @@ impl Server {
                 if message.get("drawn") == Some(&Json::Bool(true)) && !view.drawn {
                     view.drawn = true;
                     self.send_view("drawn", id, []);
+                } else if let Some(shown) = message.get("shown").and_then(Json::as_u64) {
+                    view.shown_update = view.shown_update.max(shown);
                 } else if let Some(Json::String(why)) = message.get("failed") {
                     let why = format!("update failed: {why}");
                     self.send_view(
@@ -1279,12 +1280,26 @@ impl View {
 
     /// Sends `update` to the page. Charts also record it for replay, and hold off sending until
     /// the chart itself has been posted.
-    fn update(&mut self, update: Json) {
+    ///
+    /// `asked` is when a client asked for the update, which has it settle again once that shows.
+    /// Updates from a feed don't.
+    fn update(&mut self, update: Json, asked: Option<Instant>) {
         let is_chart = matches!(self.spec, Spec::Chart { .. });
+        let mut message = vec![("update", update.clone())];
         if let Content::Ladybird { page, posted, .. } = &self.content
             && (*posted || !is_chart)
         {
-            let _ = page.post_message(&Json::object([("update", update.clone())]));
+            if let Some(now) = asked {
+                // A hidden page draws nothing, so it couldn't say when it shows the update.
+                self.unsettled = Some(if is_chart && self.activity != Activity::Hidden {
+                    self.sent_update += 1;
+                    message.push(("id", Json::from(self.sent_update)));
+                    Unsettled::Update(self.sent_update)
+                } else {
+                    Unsettled::Change(now)
+                });
+            }
+            let _ = page.post_message(&Json::object(message));
         }
         if is_chart {
             self.history.push(update);

@@ -117,6 +117,10 @@
             } catch (error) {
                 tgk.postMessage({ failed: String(error) });
             }
+            if (message.id !== undefined) {
+                // Tell tg once the change is on screen.
+                tgkCharts.whenDrawn(() => tgk._settle().then(() => tgk.postMessage({ shown: message.id })));
+            }
         } else if (isObject(message) && message.done) {
             let answered = false;
             const answer = () => {
