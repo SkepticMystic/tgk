@@ -708,6 +708,8 @@ impl Server {
         self.slots.insert(slot, id.to_owned());
         if let Some(zoom) = zoom {
             self.zoom(id, zoom);
+            // The initial zoom is part of opening, not a later change that restarts the quiet period.
+            self.view(id).unsettled = Some(Unsettled::Opening);
         }
         if let Err(error) = loaded {
             self.fail(id, "load", &error.to_string());
@@ -911,6 +913,13 @@ impl Server {
                 view.loaded = true;
                 draw_chart(view, &colors, motion);
                 if first {
+                    // Still markup is done once its fonts are in and it's painted, so have the bridge
+                    // report that instead of waiting for a quiet period.
+                    if view.spec.is_still()
+                        && let Some(page) = view.page()
+                    {
+                        let _ = page.run_script("tgk.rendered()");
+                    }
                     self.send_view("loaded", id, []);
                 }
             }

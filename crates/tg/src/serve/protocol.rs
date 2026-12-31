@@ -109,6 +109,34 @@ pub(crate) enum Spec {
 }
 
 impl Spec {
+    /// Whether this is markup that has nothing to change it after its first paint.
+    ///
+    /// This only searches the text, so it says `false` when in doubt. That costs a quiet period.
+    pub(crate) fn is_still(&self) -> bool {
+        /// Scripts, other documents and their styles, media, and CSS or SMIL animation.
+        const MOVING: [&str; 13] = [
+            "<script",
+            "<iframe",
+            "<frame",
+            "<object",
+            "<embed",
+            "<link",
+            "<video",
+            "<marquee",
+            "<set",
+            "http-equiv",
+            "@import",
+            "animat",
+            "transition",
+        ];
+        let markup = match self {
+            Self::Html { html, .. } => html.to_ascii_lowercase(),
+            Self::Svg { svg, .. } => svg.to_ascii_lowercase(),
+            _ => return false,
+        };
+        !MOVING.iter().any(|moving| markup.contains(moving)) && !has_handler(&markup)
+    }
+
     pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::Chart { .. } => "chart",
@@ -440,9 +468,53 @@ pub(crate) fn event<'a>(name: &str, fields: impl IntoIterator<Item = (&'a str, J
     Json::object(std::iter::once(("event", Json::from(name))).chain(fields))
 }
 
+/// Whether lowercase `markup` has something like an `onload=` attribute.
+fn has_handler(markup: &str) -> bool {
+    markup.match_indices("on").any(|(at, _)| {
+        let starts_name = markup[..at]
+            .ends_with(|before: char| before.is_ascii_whitespace() || "\"'/".contains(before));
+        let after = markup[at..].trim_start_matches(|name: char| name.is_ascii_alphabetic());
+        starts_name && after.trim_start().starts_with('=')
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markup_is_still_without_anything_that_could_change_it() {
+        let html = |html: &str| Spec::Html {
+            html: html.to_owned(),
+            zoom: None,
+        };
+        for still in [
+            "<p>hi</p>",
+            "<style>p { color: red }</style><p title='x'>Based on 1 = 1, on a line</p>",
+            "<table><tr><td>one</td></tr></table>",
+        ] {
+            assert!(html(still).is_still(), "{still}");
+        }
+        for moving in [
+            "<SCRIPT>draw()</SCRIPT>",
+            "<body onload=draw()>",
+            "<img src=x\nonerror = 'draw()'>",
+            "<img src='x'onerror=draw()>",
+            "<svg/onload=draw()>",
+            "<style>p { animation: spin 1s }</style>",
+            "<link rel=stylesheet href=a.css>",
+            "<meta http-equiv=refresh content=1>",
+        ] {
+            assert!(!html(moving).is_still(), "{moving}");
+        }
+        assert!(Spec::svg("<svg><rect/></svg>".to_owned()).is_still());
+        assert!(!Spec::svg("<svg><rect><animate/></rect></svg>".to_owned()).is_still());
+        let page = Spec::Page {
+            url: "https://example.com".to_owned(),
+            zoom: None,
+        };
+        assert!(!page.is_still());
+    }
 
     #[test]
     fn views_open_with_what_they_show() {
