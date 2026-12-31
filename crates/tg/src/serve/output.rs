@@ -248,6 +248,8 @@ pub(crate) struct Output {
     shown: u64,
     in_flight: Option<InFlight>,
     credit: bool,
+    // When the last frame went out, or was due if that was only a little earlier.
+    paced_from: Option<Instant>,
     // Prevents repeating the same publish error on every event-loop turn.
     failed: u64,
     // Starting size and compression for the next PNG so we don't encode at full size and color
@@ -273,6 +275,7 @@ impl Output {
             shown: 0,
             in_flight: None,
             credit: true,
+            paced_from: None,
             failed: 0,
             fitted: None,
             frozen: false,
@@ -348,6 +351,22 @@ impl Output {
 
     pub(crate) fn has_frame(&self) -> bool {
         self.sequence > 0
+    }
+
+    /// Returns when the next frame may go out at `fps`, or `None` if there is none or it may go now.
+    pub(crate) fn publish_at(&self, fps: f32) -> Option<Instant> {
+        let waiting = self.takes_frame()
+            && self.sequence > self.shown
+            && self.sequence != self.failed
+            && (self.pending.is_some() || self.picture.is_some());
+        let from = self.paced_from.filter(|_| waiting)?;
+        Some(from + Duration::from_secs_f32(1.0 / fps))
+    }
+
+    /// Records a frame sent at `now` that was due at `due`, so that small delays don't add up.
+    pub(crate) fn pace(&mut self, due: Option<Instant>, now: Instant, fps: f32) {
+        let period = Duration::from_secs_f32(1.0 / fps);
+        self.paced_from = Some(due.filter(|&due| due + period > now).unwrap_or(now));
     }
 
     pub(crate) fn publish(
@@ -627,6 +646,34 @@ mod tests {
             .unwrap();
         assert_eq!(again[0], ("frame", Json::from(3_u64)));
         output.abandon();
+    }
+
+    #[test]
+    fn frames_keep_to_the_frame_rate() {
+        // A 64th of a second is exact in both number formats.
+        const FPS: f32 = 64.0;
+        const PERIOD: Duration = Duration::from_micros(15_625);
+        let mut output = output();
+        let mut names = SharedNames::new();
+        let mut send = |output: &mut Output, now, rgba| {
+            output.take_picture(picture(PixelSize::new(4, 2), [rgba, 0, 0, 0xff]), now);
+            let due = output.publish_at(FPS);
+            let sent = output.publish(&mut names, None, Frames::Png { limit: None });
+            assert!(sent.unwrap().is_ok());
+            output.pace(due, now, FPS);
+            output.ack(u64::from(rgba), true, true);
+            assert_eq!(output.publish_at(FPS), None, "nothing new to send");
+            due
+        };
+        let start = Instant::now();
+        assert_eq!(send(&mut output, start, 1), None, "the first goes at once");
+        let late = start + PERIOD + Duration::from_millis(2);
+        assert_eq!(send(&mut output, late, 2), Some(start + PERIOD));
+        let pause = start + Duration::from_secs(5);
+        assert_eq!(send(&mut output, pause, 3), Some(start + PERIOD * 2));
+        // After a pause it doesn't catch up on the frames there never were.
+        let soon = pause + Duration::from_millis(1);
+        assert_eq!(send(&mut output, soon, 4), Some(pause + PERIOD));
     }
 
     fn noise(size: PixelSize) -> Picture {
