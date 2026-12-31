@@ -5,6 +5,7 @@
 //! inline base64 PNGs (reducing colors and then resolution if needed to fit a byte limit), and
 //! settled views periodically write cached PNG posters to disk.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -205,6 +206,17 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
     String::from_utf8(text).expect("base64 is ASCII")
 }
 
+/// The PNG of the last frame published, kept to send again or save as the poster.
+#[derive(Debug)]
+struct Encoded {
+    sequence: u64,
+    limit: Option<usize>,
+    size: PixelSize,
+    png: Vec<u8>,
+    /// Whether a poster encoded anew would look the same.
+    poster: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct InFlight {
     sequence: u64,
@@ -218,12 +230,24 @@ pub(crate) struct PosterJob {
     pub(crate) picture: Picture,
     pub(crate) path: PathBuf,
     pub(crate) limit: Option<usize>,
+    /// The PNG that `picture` was already sent as, if it will do.
+    png: Option<Vec<u8>>,
 }
 
 impl PosterJob {
     /// Atomically writes the poster via a `.png.part` temp file so concurrent readers never see
     /// a half-written image.
     pub(crate) fn write(&self, p3: Option<&DisplayP3>) -> std::io::Result<()> {
+        let png = match &self.png {
+            Some(png) => Cow::Borrowed(png),
+            None => Cow::Owned(self.encode(p3)?),
+        };
+        let temporary = self.path.with_extension("png.part");
+        std::fs::write(&temporary, png.as_slice())?;
+        std::fs::rename(&temporary, &self.path)
+    }
+
+    fn encode(&self, p3: Option<&DisplayP3>) -> std::io::Result<Vec<u8>> {
         let from = Fit {
             size: self.picture.size,
             compression: Compression::Thorough,
@@ -232,9 +256,7 @@ impl PosterJob {
             .picture
             .png_within(self.limit, p3, from)
             .map_err(std::io::Error::other)?;
-        let temporary = self.path.with_extension("png.part");
-        std::fs::write(&temporary, png)?;
-        std::fs::rename(&temporary, &self.path)
+        Ok(png)
     }
 }
 
@@ -253,6 +275,7 @@ pub(crate) struct Output {
     // Starting size and compression for the next PNG so we don't encode at full size and color
     // only to exceed the byte limit again.
     fitted: Option<Fit>,
+    encoded: Option<Encoded>,
     frozen: bool,
     changed_at: Option<Instant>,
     poster_stem: PathBuf,
@@ -275,6 +298,7 @@ impl Output {
             credit: true,
             failed: 0,
             fitted: None,
+            encoded: None,
             frozen: false,
             changed_at: None,
             poster_stem,
@@ -383,6 +407,15 @@ impl Output {
                     })
                     .map_err(|error| format!("couldn't publish frame to shared memory: {error}"))
             }
+            Frames::Png { limit }
+                if let Some(encoded) = self
+                    .encoded
+                    .as_ref()
+                    .filter(|encoded| (encoded.sequence, encoded.limit) == (sequence, limit)) =>
+            {
+                fields.push(("png", Json::from(base64(&encoded.png))));
+                Ok(encoded.size)
+            }
             Frames::Png { limit } => {
                 let whole = Fit {
                     size: picture.size,
@@ -393,6 +426,16 @@ impl Output {
                     .map(|(png, fit)| {
                         self.fitted = fit.after(whole, png.len(), limit);
                         fields.push(("png", Json::from(base64(&png))));
+                        // A poster has all colors unless they're too many bytes. A frame may do with
+                        // fewer only because the one before it had to.
+                        let as_poster = fit == whole || self.fitted == Some(fit);
+                        self.encoded = Some(Encoded {
+                            sequence,
+                            limit,
+                            size: fit.size,
+                            png,
+                            poster: as_poster && fit.size == whole.size,
+                        });
                         fit.size
                     })
                     .map_err(|why| format!("couldn't encode frame as PNG: {why}"))
@@ -486,6 +529,7 @@ impl Output {
         let job = self.poster_job(now, true, limit);
         if job.is_none() && self.sequence <= self.poster_sequence {
             self.picture = None;
+            self.encoded = None;
         }
         job
     }
@@ -500,12 +544,23 @@ impl Output {
         self.poster_sequence = self.sequence;
         self.poster_writing = true;
         self.poster_written_at = Some(now);
+        let png = self
+            .encoded
+            .as_ref()
+            .filter(|encoded| {
+                encoded.poster && (encoded.sequence, encoded.limit) == (self.sequence, limit)
+            })
+            .map(|encoded| encoded.png.clone());
+        if self.frozen {
+            self.encoded = None;
+        }
         PosterJob {
             generation: self.poster_generation,
             cells: self.cells,
             picture,
             path: self.poster_path(),
             limit,
+            png,
         }
     }
 
@@ -692,6 +747,58 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_is_encoded_once_for_the_client_and_the_poster() {
+        let size = PixelSize::new(128, 64);
+        let stem = std::env::temp_dir().join(format!("tg-serve-once-{}", std::process::id()));
+        let mut output = Output::new(GridSize::new(8, 4), size, stem);
+        let mut names = SharedNames::new();
+        let now = Instant::now();
+        let frames = Frames::Png { limit: None };
+        output.take_picture(noise(size), now);
+        let first = output.publish(&mut names, None, frames).unwrap().unwrap();
+        output.ack(1, true, true);
+        output.refresh();
+        let again = output.publish(&mut names, None, frames).unwrap().unwrap();
+        assert_eq!(first, again);
+        output.ack(1, true, true);
+        let job = output.poster_job(now, true, None).unwrap();
+        job.write(None).unwrap();
+        let poster = std::fs::read(&job.path).unwrap();
+        std::fs::remove_file(&job.path).unwrap();
+        assert_eq!(first[1], ("png", Json::from(base64(&poster))));
+        output.poster_done(job.generation);
+        output.take_picture(picture(size, [1, 2, 3, 0xff]), now);
+        let job = output.poster_job(now, true, None).unwrap();
+        assert_eq!(job.png, None, "this picture wasn't sent");
+    }
+
+    #[test]
+    fn a_poster_has_all_colors_again_once_they_fit() {
+        let size = PixelSize::new(128, 64);
+        let mut output = Output::new(GridSize::new(8, 4), size, PathBuf::from("unused"));
+        let mut names = SharedNames::new();
+        let now = Instant::now();
+        let limit = Some(12 * 1024);
+        let mut poster = |output: &mut Output, frame, shown| {
+            output.take_picture(shown, now);
+            let frames = Frames::Png { limit };
+            output.publish(&mut names, None, frames).unwrap().unwrap();
+            output.ack(frame, true, true);
+            let job = output.poster_job(now, true, limit).unwrap();
+            output.poster_done(job.generation);
+            job.png
+        };
+        assert!(
+            poster(&mut output, 1, noise(size)).is_some(),
+            "all colors are too many bytes"
+        );
+        // The first frame after that still has fewer colors, though all of them would fit.
+        let flat = picture(size, [1, 2, 3, 0xff]);
+        assert!(poster(&mut output, 2, flat.clone()).is_none());
+        assert!(poster(&mut output, 3, flat).is_some());
+    }
+
+    #[test]
     fn a_png_file_larger_than_its_limit_gets_fewer_colors_first() {
         let size = PixelSize::new(128, 64);
         let mut output = Output::new(GridSize::new(8, 4), size, PathBuf::from("unused"));
@@ -833,6 +940,7 @@ mod tests {
             picture: noise(PixelSize::new(128, 64)),
             path: path.clone(),
             limit: None,
+            png: None,
         };
         job.write(None).unwrap();
         let whole = std::fs::read(&path).unwrap();
