@@ -708,8 +708,12 @@ impl Server {
         self.slots.insert(slot, id.to_owned());
         if let Some(zoom) = zoom {
             self.zoom(id, zoom);
-            // The initial zoom is part of opening, not a later change that restarts the quiet period.
-            self.view(id).unsettled = Some(Unsettled::Opening);
+            // The initial zoom is part of opening still markup, not a later change that restarts the
+            // quiet period. Other pages may go on to load another one, which is worth waiting for.
+            let view = self.view(id);
+            if view.spec.is_still() {
+                view.unsettled = Some(Unsettled::Opening);
+            }
         }
         if let Err(error) = loaded {
             self.fail(id, "load", &error.to_string());

@@ -113,8 +113,8 @@ impl Spec {
     ///
     /// This only searches the text, so it says `false` when in doubt. That costs a quiet period.
     pub(crate) fn is_still(&self) -> bool {
-        /// Scripts, other documents and their styles, media, and CSS or SMIL animation.
-        const MOVING: [&str; 13] = [
+        /// Scripts, other documents and their styles, media, lazy images, and CSS or SMIL animation.
+        const MOVING: [&str; 14] = [
             "<script",
             "<iframe",
             "<frame",
@@ -122,6 +122,7 @@ impl Spec {
             "<embed",
             "<link",
             "<video",
+            "loading",
             "<marquee",
             "<set",
             "http-equiv",
@@ -473,8 +474,11 @@ fn has_handler(markup: &str) -> bool {
     markup.match_indices("on").any(|(at, _)| {
         let starts_name = markup[..at]
             .ends_with(|before: char| before.is_ascii_whitespace() || "\"'/".contains(before));
-        let after = markup[at..].trim_start_matches(|name: char| name.is_ascii_alphabetic());
-        starts_name && after.trim_start().starts_with('=')
+        starts_name
+            && markup[at..]
+                .trim_start_matches(|name: char| name.is_ascii_alphabetic())
+                .trim_start()
+                .starts_with('=')
     })
 }
 
@@ -503,6 +507,7 @@ mod tests {
             "<svg/onload=draw()>",
             "<style>p { animation: spin 1s }</style>",
             "<link rel=stylesheet href=a.css>",
+            "<img loading=lazy src=a.png>",
             "<meta http-equiv=refresh content=1>",
         ] {
             assert!(!html(moving).is_still(), "{moving}");

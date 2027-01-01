@@ -670,3 +670,20 @@ fn views_say_when_they_have_settled_and_why_they_failed() {
     }
     server.finish();
 }
+
+#[test]
+fn a_snapshot_after_a_resize_waits_for_the_new_picture() {
+    if !host_found() {
+        return;
+    }
+    let mut server = Server::start("still-resize");
+    server.send(r#"{"op":"open","view":"h1","spec":{"html":"<p>still</p>"},"cols":40,"rows":8}"#);
+    server.next("settled");
+    server.send(r#"{"op":"resize","view":"h1","cols":20,"rows":4}"#);
+    server.send(r#"{"op":"snapshot","view":"h1","request":1,"width":400}"#);
+    let snapshot = server.next("snapshot");
+    assert!(snapshot.get("png").and_then(Json::as_str).is_some());
+    server.send(r#"{"op":"close","view":"h1"}"#);
+    server.next("closed");
+    server.finish();
+}
