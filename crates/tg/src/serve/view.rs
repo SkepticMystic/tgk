@@ -39,12 +39,18 @@ pub(crate) struct View {
     pub(crate) history: History,
     pub(crate) feed: Option<Feed>,
     pub(crate) unsettled: Option<Unsettled>,
+    /// IDs of the latest update sent to the chart page, and of the latest one it shows.
+    pub(crate) sent_update: u64,
+    pub(crate) shown_update: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unsettled {
     Opening,
     Change(Instant),
+    /// Waits for the chart page to say that it shows the update with this ID, or for a quiet period
+    /// if the page can't draw any more.
+    Update(u64, Instant),
 }
 
 #[derive(Debug)]
@@ -144,6 +150,8 @@ impl View {
             history: History::default(),
             feed: None,
             unsettled: Some(Unsettled::Opening),
+            sent_update: 0,
+            shown_update: 0,
         }
     }
 
@@ -153,6 +161,9 @@ impl View {
         }
         match from {
             Unsettled::Opening => true,
+            Unsettled::Update(id, at) => {
+                self.shown_update >= id || !self.draws() && self.output.quiet_after(at) <= now
+            }
             Unsettled::Change(at) => {
                 self.page.loading != Some(true) && self.output.quiet_after(at) <= now
             }
@@ -170,6 +181,11 @@ impl View {
                 self.rendered || self.loaded && self.output.quiet_at().is_some_and(|at| at <= now)
             }
         }
+    }
+
+    /// Whether there is a page that runs animation frames, which hidden and frozen ones don't.
+    pub(crate) fn draws(&self) -> bool {
+        self.activity != Activity::Hidden && matches!(self.content, Content::Ladybird { .. })
     }
 
     pub(crate) fn is_picture(&self) -> bool {

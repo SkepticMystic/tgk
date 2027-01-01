@@ -9,6 +9,7 @@
 //   { update }
 //       Live chart update: merges into ECharts via `setOption`, or handles
 //       `{ appendData: { seriesIndex, data } }`. Replies `{ failed: "..." }` on error.
+//       An update sent with an `id` is also answered with `{ shown: id }` once it's on screen.
 //
 //   { done }
 //       Signals end of live updates; replies `{ done: true }` once the final frame settles
@@ -108,6 +109,18 @@
         }
     };
 
+    // Canvases are painted in another process, which can take much longer than the frames `_settle`
+    // waits for. Reading a pixel waits for that.
+    const painted = () => {
+        for (const canvas of document.querySelectorAll("canvas")) {
+            try {
+                canvas.getContext("2d").getImageData(0, 0, 1, 1);
+            } catch {
+                // Images from other sites make a canvas unreadable.
+            }
+        }
+    };
+
     const isObject = (message) => message !== null && typeof message === "object";
 
     tgk.onmessage = (message) => {
@@ -116,6 +129,14 @@
                 update(message.update);
             } catch (error) {
                 tgk.postMessage({ failed: String(error) });
+            }
+            if (message.id !== undefined) {
+                // Tell tg once the change is on screen.
+                tgkCharts.whenDrawn(async () => {
+                    painted();
+                    await tgk._settle();
+                    tgk.postMessage({ shown: message.id });
+                });
             }
         } else if (isObject(message) && message.done) {
             let answered = false;

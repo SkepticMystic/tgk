@@ -110,6 +110,10 @@ fn draw_chart(view: &mut View, colors: &Colors, motion: bool) {
     // Post the chart on every load: a load event from the previous page can arrive after the next
     // load was requested.
     *posted = true;
+    // The page that was to say when it shows an update is gone.
+    if let Some(Unsettled::Update(_, at)) = view.unsettled {
+        view.unsettled = Some(Unsettled::Change(at));
+    }
     let _ = page.post_message(&chart_message(chart, colors, motion));
     for update in view.history.iter() {
         let _ = page.post_message(&Json::object([("update", update.clone())]));
@@ -373,7 +377,9 @@ impl Server {
             }
             if !view.snapshots.is_empty() || view.unsettled.is_some() {
                 let from = match view.unsettled {
-                    Some(Unsettled::Change(at)) => Some(view.output.quiet_after(at)),
+                    Some(Unsettled::Change(at) | Unsettled::Update(_, at)) => {
+                        Some(view.output.quiet_after(at))
+                    }
                     _ => view.output.quiet_at(),
                 };
                 consider(from.filter(|&quiet| quiet > now));
@@ -423,7 +429,7 @@ impl Server {
                         .as_ref()
                         .is_some_and(|followed| followed.id == feed)
                 {
-                    view.update(update);
+                    view.update(update, None);
                 }
             }
             Message::Appearance(appearance, terminal) => {
@@ -528,8 +534,7 @@ impl Server {
             ViewOp::Zoom(level) => self.zoom(id, level),
             ViewOp::Update(update) => {
                 let view = self.view(id);
-                view.unsettled = Some(Unsettled::Change(now));
-                view.update(update);
+                view.update(update, Some(now));
             }
             ViewOp::Dialog(answer) => {
                 let answer = answer.map_or(DialogAnswer::Cancel, DialogAnswer::Accept);
@@ -922,6 +927,8 @@ impl Server {
                 if message.get("drawn") == Some(&Json::Bool(true)) && !view.drawn {
                     view.drawn = true;
                     self.send_view("drawn", id, []);
+                } else if let Some(shown) = message.get("shown").and_then(Json::as_u64) {
+                    view.shown_update = view.shown_update.max(shown);
                 } else if let Some(Json::String(why)) = message.get("failed") {
                     let why = format!("update failed: {why}");
                     self.send_view(
@@ -1279,12 +1286,24 @@ impl View {
 
     /// Sends `update` to the page. Charts also record it for replay, and hold off sending until
     /// the chart itself has been posted.
-    fn update(&mut self, update: Json) {
+    ///
+    /// `asked` is when a client asked for the update, which has it settle again once that shows.
+    /// Updates from a feed don't.
+    fn update(&mut self, update: Json, asked: Option<Instant>) {
         let is_chart = matches!(self.spec, Spec::Chart { .. });
+        let draws = self.draws();
+        let mut message = vec![("update", update.clone())];
+        self.unsettled = asked.map(Unsettled::Change).or(self.unsettled);
         if let Content::Ladybird { page, posted, .. } = &self.content
             && (*posted || !is_chart)
         {
-            let _ = page.post_message(&Json::object([("update", update.clone())]));
+            // Only a page that draws can say when it shows the update.
+            if let Some(now) = asked.filter(|_| is_chart && draws) {
+                self.sent_update += 1;
+                message.push(("id", Json::from(self.sent_update)));
+                self.unsettled = Some(Unsettled::Update(self.sent_update, now));
+            }
+            let _ = page.post_message(&Json::object(message));
         }
         if is_chart {
             self.history.push(update);
