@@ -167,7 +167,10 @@ impl View {
             Spec::Image { .. } => true,
             Spec::Chart { .. } => self.rendered,
             Spec::Page { .. } | Spec::Html { .. } | Spec::Svg { .. } => {
-                self.rendered || self.loaded && self.output.quiet_at().is_some_and(|at| at <= now)
+                // After a resize there's no picture until the next frame.
+                self.output
+                    .quiet_at()
+                    .is_some_and(|at| self.rendered || self.loaded && at <= now)
             }
         }
     }
