@@ -110,6 +110,10 @@ fn draw_chart(view: &mut View, colors: &Colors, motion: bool) {
     // Post the chart on every load: a load event from the previous page can arrive after the next
     // load was requested.
     *posted = true;
+    // The page that was to say when it shows an update is gone.
+    if let Some(Unsettled::Update(_, at)) = view.unsettled {
+        view.unsettled = Some(Unsettled::Change(at));
+    }
     let _ = page.post_message(&chart_message(chart, colors, motion));
     for update in view.history.iter() {
         let _ = page.post_message(&Json::object([("update", update.clone())]));
@@ -373,7 +377,9 @@ impl Server {
             }
             if !view.snapshots.is_empty() || view.unsettled.is_some() {
                 let from = match view.unsettled {
-                    Some(Unsettled::Change(at)) => Some(view.output.quiet_after(at)),
+                    Some(Unsettled::Change(at) | Unsettled::Update(_, at)) => {
+                        Some(view.output.quiet_after(at))
+                    }
                     _ => view.output.quiet_at(),
                 };
                 consider(from.filter(|&quiet| quiet > now));
@@ -1285,19 +1291,17 @@ impl View {
     /// Updates from a feed don't.
     fn update(&mut self, update: Json, asked: Option<Instant>) {
         let is_chart = matches!(self.spec, Spec::Chart { .. });
+        let draws = self.draws();
         let mut message = vec![("update", update.clone())];
+        self.unsettled = asked.map(Unsettled::Change).or(self.unsettled);
         if let Content::Ladybird { page, posted, .. } = &self.content
             && (*posted || !is_chart)
         {
-            if let Some(now) = asked {
-                // A hidden page draws nothing, so it couldn't say when it shows the update.
-                self.unsettled = Some(if is_chart && self.activity != Activity::Hidden {
-                    self.sent_update += 1;
-                    message.push(("id", Json::from(self.sent_update)));
-                    Unsettled::Update(self.sent_update)
-                } else {
-                    Unsettled::Change(now)
-                });
+            // Only a page that draws can say when it shows the update.
+            if let Some(now) = asked.filter(|_| is_chart && draws) {
+                self.sent_update += 1;
+                message.push(("id", Json::from(self.sent_update)));
+                self.unsettled = Some(Unsettled::Update(self.sent_update, now));
             }
             let _ = page.post_message(&Json::object(message));
         }

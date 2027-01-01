@@ -660,6 +660,34 @@ fn an_update_has_settled_once_it_shows() {
 }
 
 #[test]
+fn an_update_settles_in_a_view_that_stops_drawing() {
+    if !host_found() {
+        return;
+    }
+    let mut server = Server::start("stopped-update");
+    for (view, stop) in [
+        ("s1", r#""op":"activity","activity":"hidden""#),
+        ("s2", r#""op":"freeze""#),
+    ] {
+        server.send(&format!(
+            r#"{{"op":"open","view":"{view}","spec":{{"chart":{RED_LINE}}},"cols":40,"rows":8}}"#
+        ));
+        server.next("settled");
+        let update = r#"{"series":[{"data":[[0,2],[5,1]]}]}"#;
+        server.send(&format!(
+            r#"{{"op":"update","view":"{view}","update":{update}}}"#
+        ));
+        server.send(&format!(r#"{{{stop},"view":"{view}"}}"#));
+        server.next("settled");
+        server.send(&format!(
+            r#"{{"op":"update","view":"{view}","update":{update}}}"#
+        ));
+        server.next("settled");
+    }
+    server.finish();
+}
+
+#[test]
 fn views_say_when_they_have_settled_and_why_they_failed() {
     if !host_found() {
         return;
