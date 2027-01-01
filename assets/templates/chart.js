@@ -75,6 +75,10 @@
             throw new Error(`appendData: series ${seriesIndex} does not exist`);
         }
         if (target.large === true && APPENDED_BY_ECHARTS.has(target.type)) {
+            if (how.lazyUpdate) {
+                // ECharts loses data appended while an update waits, so draw that first.
+                chart.setOption({});
+            }
             chart.appendData({ seriesIndex, data });
             return;
         }
@@ -96,9 +100,14 @@
         chart.setOption({ dataset: only(datasets, datasetIndex, { source: dataset.source }) }, how);
     };
 
+    // ECharts keeps only the graphic elements of the last merge for its next frame, so changes that
+    // can have them must be drawn one by one.
+    const canWait = (change) =>
+        !["graphic", "baseOption", "options", "media"].some((key) => change[key] !== undefined);
+
     // Replayed updates only merge; ECharts draws them together on its next frame.
     const update = (change, replayed) => {
-        const how = { lazyUpdate: replayed === true };
+        const how = { lazyUpdate: replayed === true && canWait(change) };
         if (chart === null) {
             throw new Error("received update before chart was created");
         }
