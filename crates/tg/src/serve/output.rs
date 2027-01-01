@@ -213,7 +213,7 @@ struct Encoded {
     limit: Option<usize>,
     size: PixelSize,
     png: Vec<u8>,
-    /// Whether a poster encoded anew would look the same.
+    /// Whether it has the whole size and tried all colors first, as a poster does.
     poster: bool,
 }
 
@@ -421,14 +421,15 @@ impl Output {
                     size: picture.size,
                     compression: Compression::Fast,
                 };
+                let from = self.fitted.unwrap_or(whole);
                 picture
-                    .png_within(limit, p3, self.fitted.unwrap_or(whole))
+                    .png_within(limit, p3, from)
                     .map(|(png, fit)| {
                         self.fitted = fit.after(whole, png.len(), limit);
                         fields.push(("png", Json::from(base64(&png))));
-                        // A poster has all colors unless they're too many bytes. A frame may do with
-                        // fewer only because the one before it had to.
-                        let as_poster = fit == whole || self.fitted == Some(fit);
+                        // A poster has all colors unless they're too many bytes. A frame that didn't
+                        // try them may have fewer only because the one before it had to.
+                        let as_poster = from == whole;
                         self.encoded = Some(Encoded {
                             sequence,
                             limit,
@@ -796,6 +797,37 @@ mod tests {
         let flat = picture(size, [1, 2, 3, 0xff]);
         assert!(poster(&mut output, 2, flat.clone()).is_none());
         assert!(poster(&mut output, 3, flat).is_some());
+    }
+
+    #[test]
+    fn a_poster_tries_all_colors_that_the_frame_did_not() {
+        let size = PixelSize::new(128, 64);
+        let mut output = Output::new(GridSize::new(8, 4), size, PathBuf::from("unused"));
+        let mut names = SharedNames::new();
+        let now = Instant::now();
+        // Rows of noise above a flat color. All colors of the second picture fit, but not with
+        // enough room to spare for the frames to try them again.
+        let part = |rows: usize| {
+            let mut picture = noise(size);
+            picture.rgba[rows * size.width as usize * 4..].fill(0xff);
+            picture
+        };
+        let limit = Some(12 * 1024);
+        let frames = Frames::Png { limit };
+        for (frame, rows) in [(1, 64), (2, 24)] {
+            output.take_picture(part(rows), now);
+            output.publish(&mut names, None, frames).unwrap().unwrap();
+            output.ack(frame, true, true);
+        }
+        assert!(output.fitted.is_some(), "the frame has fewer colors");
+        let job = output.poster_job(now, true, limit).unwrap();
+        assert!(job.png.is_none(), "it has to be encoded anew");
+        let whole = Fit {
+            size,
+            compression: Compression::Thorough,
+        };
+        let (_, fit) = job.picture.png_within(limit, None, whole).unwrap();
+        assert_eq!(fit, whole, "all colors fit");
     }
 
     #[test]
