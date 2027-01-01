@@ -607,6 +607,52 @@ fn a_chart_keeps_what_it_was_changed_by_when_its_colors_change() {
 }
 
 #[test]
+fn a_reopened_chart_looks_as_it_did() {
+    if !host_found() {
+        return;
+    }
+    let mut server = Server::start("replay");
+    let rect = |id: &str, left: u32| {
+        format!(
+            r##"{{"graphic":[{{"id":"{id}","type":"rect","left":{left},"top":0,
+            "shape":{{"width":40,"height":40}},"style":{{"fill":"#00ff00"}}}}]}}"##
+        )
+    };
+    // ECharts appends to a large scatter series by itself.
+    let scatter = RED_LINE.replace(r#""type":"line","#, r#""type":"scatter","large":true,"#);
+    let append = |x: u32| format!(r#"{{"appendData":{{"data":[[{x},1]]}}}}"#);
+    let recolor = r##"{"series":[{"color":"#0000ff"}]}"##.to_owned();
+    for (view, chart, updates) in [
+        ("r1", RED_LINE, vec![rect("a", 0), rect("b", 100)]),
+        ("r2", &scatter, vec![append(2), recolor, append(4)]),
+    ] {
+        let open = format!(
+            r#"{{"op":"open","view":"{view}","spec":{{"chart":{chart}}},"cols":40,"rows":8}}"#
+        );
+        let snapshot = |server: &mut Server, request: u32| {
+            server.next("settled");
+            server.send(&format!(
+                r#"{{"op":"snapshot","view":"{view}","request":{request},"width":400}}"#
+            ));
+            snapshot_pixels(&server.next("snapshot"))
+        };
+        server.send(&open);
+        server.next("settled");
+        for update in &updates {
+            server.send(&format!(
+                r#"{{"op":"update","view":"{view}","update":{update}}}"#
+            ));
+        }
+        let live = snapshot(&mut server, 1);
+        server.send(&format!(r#"{{"op":"freeze","view":"{view}"}}"#));
+        server.next("frozen");
+        server.send(&open);
+        assert!(live == snapshot(&mut server, 2), "{view}");
+    }
+    server.finish();
+}
+
+#[test]
 fn a_chart_is_drawn_anew_when_it_is_to_stop_moving() {
     if !host_found() {
         return;

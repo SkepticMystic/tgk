@@ -65,7 +65,7 @@
         return appendable;
     };
 
-    const append = ({ seriesIndex = 0, data }) => {
+    const append = ({ seriesIndex = 0, data }, how) => {
         if (!Array.isArray(data)) {
             throw new Error("appendData requires an array for data");
         }
@@ -75,6 +75,10 @@
             throw new Error(`appendData: series ${seriesIndex} does not exist`);
         }
         if (target.large === true && APPENDED_BY_ECHARTS.has(target.type)) {
+            if (how.lazyUpdate) {
+                // ECharts loses data appended while an update waits, so draw that first.
+                chart.setOption({});
+            }
             chart.appendData({ seriesIndex, data });
             return;
         }
@@ -82,7 +86,7 @@
         const only = (items, index, patch) => items.map((_, at) => (at === index ? patch : {}));
         if (Array.isArray(target.data)) {
             target.data = target.data.concat(data);
-            chart.setOption({ series: only(series, seriesIndex, { data: target.data }) });
+            chart.setOption({ series: only(series, seriesIndex, { data: target.data }) }, how);
             return;
         }
         const datasetIndex = target.datasetIndex ?? 0;
@@ -93,18 +97,25 @@
             );
         }
         dataset.source = dataset.source.concat(data);
-        chart.setOption({ dataset: only(datasets, datasetIndex, { source: dataset.source }) });
+        chart.setOption({ dataset: only(datasets, datasetIndex, { source: dataset.source }) }, how);
     };
 
-    const update = (change) => {
+    // ECharts keeps only the graphic elements of the last merge for its next frame, so changes that
+    // can have them must be drawn one by one.
+    const canWait = (change) =>
+        !["graphic", "baseOption", "options", "media"].some((key) => change[key] !== undefined);
+
+    // Replayed updates only merge; ECharts draws them together on its next frame.
+    const update = (change, replayed) => {
+        const how = { lazyUpdate: replayed === true && canWait(change) };
         if (chart === null) {
             throw new Error("received update before chart was created");
         }
         if (change !== null && typeof change === "object" && change.appendData !== undefined) {
-            append(change.appendData);
+            append(change.appendData, how);
         } else {
             appendable = null;
-            chart.setOption(change);
+            chart.setOption(change, how);
         }
     };
 
@@ -113,7 +124,7 @@
     tgk.onmessage = (message) => {
         if (isObject(message) && "update" in message) {
             try {
-                update(message.update);
+                update(message.update, message.replayed);
             } catch (error) {
                 tgk.postMessage({ failed: String(error) });
             }

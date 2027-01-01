@@ -112,7 +112,10 @@ fn draw_chart(view: &mut View, colors: &Colors, motion: bool) {
     *posted = true;
     let _ = page.post_message(&chart_message(chart, colors, motion));
     for update in view.history.iter() {
-        let _ = page.post_message(&Json::object([("update", update.clone())]));
+        let _ = page.post_message(&Json::object([
+            ("update", update.clone()),
+            ("replayed", Json::Bool(true)),
+        ]));
     }
 }
 
